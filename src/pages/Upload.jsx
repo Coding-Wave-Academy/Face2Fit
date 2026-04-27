@@ -17,11 +17,14 @@ export default function Upload() {
     requestAnimationFrame(() => setVisible(true));
   }, []);
 
+  const [uploadFile, setUploadFile] = useState(null);
+
   const handleFile = useCallback((file) => {
     if (!file || !file.type.startsWith('image/')) return;
     const url = URL.createObjectURL(file);
     setPreview(url);
     setPhotoUrl(url);
+    setUploadFile(file);
   }, [setPhotoUrl]);
 
   const handleDrop = useCallback((e) => {
@@ -40,17 +43,65 @@ export default function Upload() {
     setDragOver(false);
   }, []);
 
-  const handleAnalyze = () => {
+  const handleAnalyze = async () => {
+    if (!uploadFile) return;
+
     setLoading(true);
     setIsAnalyzing(true);
 
-    // Simulate Claude analysis (Phase 2 will use real API)
-    setTimeout(() => {
-      setAnalysisResult(mockAnalysisResult);
+    try {
+      // 1. Upload to Cloudinary
+      const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME;
+      const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET;
+
+      if (!cloudName || !uploadPreset) {
+        throw new Error('Cloudinary configuration is missing. Please check your .env.local file.');
+      }
+
+      const formData = new FormData();
+      formData.append('file', uploadFile);
+      formData.append('upload_preset', uploadPreset);
+
+      const cloudinaryRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!cloudinaryRes.ok) {
+        throw new Error('Failed to upload image securely');
+      }
+
+      const cloudinaryData = await cloudinaryRes.json();
+      const secureUrl = cloudinaryData.secure_url;
+
+      // 2. Send image URL to our Vercel Serverless Function (which calls Gemini safely)
+      const analyzeRes = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ imageUrl: secureUrl }),
+      });
+
+      if (!analyzeRes.ok) {
+        const errData = await analyzeRes.json();
+        throw new Error(errData.error || 'Failed to analyze image');
+      }
+
+      const analysisData = await analyzeRes.json();
+
+      // 3. Save result to context and navigate
+      setAnalysisResult(analysisData);
       setIsAnalyzing(false);
       setLoading(false);
       navigate('/result');
-    }, 3000);
+
+    } catch (error) {
+      console.error(error);
+      alert(error.message);
+      setLoading(false);
+      setIsAnalyzing(false);
+    }
   };
 
   const clearPreview = () => {
